@@ -3,11 +3,12 @@ import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import type { Lead, Activity, Channel, Disposition, DispositionKey, CadenceStep, Stage, Message, Rep, Cadence } from '@/lib/types';
 import { SEED_LEADS, SEED_ACTIVITIES, SEED_MESSAGES } from '@/lib/seedData';
 import { planForStage, callAttempt, AI_NOTE, DEFAULT_SMS, DEFAULT_EMAIL_BODY, DEFAULT_EMAIL_SUBJECT, branchFor, DISPO_LABEL, INSTAGRAM_CADENCE_ID, IG_SMS, IG_DM, IG_EMAIL_BODY, IG_EMAIL_SUBJECT, resolveChannel, dmOpen } from '@/lib/cadence';
-import { authHeaders, setLeadCallback, repoEnabled, fetchLeads, fetchActivities, fetchTodayStats, fetchCadenceProgress, updateCadencePos, insertActivity, updateStage, attachLatestOwnNote, bulkInsertLeads, fetchMessages, markThreadRead, markMessagesRead, subscribeMessages, subscribeActivities, fetchMe, fetchReps, signOut as repoSignOut, fetchCadences, createCadence, renameCadence, deleteCadence, saveCadenceSteps, assignLeadCadence, createLeadQuick, createLead, setLeadNextAction, deployStagedLeads, importInstagramLeads, updateLeadEnrichment, updateLeadFields, markCadenceComplete, bulkAssignCadence, deleteLead as deleteLeadRepo, fetchRepLeadCounts, updateRep as updateRepRepo, assignOwnerMany as assignOwnerManyRepo, setAgentOwnerMany as setAgentOwnerManyRepo, fetchTemplateOverrides, saveTemplateOverride, deleteTemplateOverride, inviteRep as inviteRepRepo, resetRepPassword as resetRepPasswordRepo, sendPasswordResetEmail } from '@/lib/repo';
+import { authHeaders, setLeadCallback, repoEnabled, fetchLeads, fetchActivities, fetchTodayStats, fetchCadenceProgress, fetchCalendlyBookings, updateCadencePos, insertActivity, updateStage, attachLatestOwnNote, bulkInsertLeads, fetchMessages, markThreadRead, markMessagesRead, subscribeMessages, subscribeActivities, fetchMe, fetchReps, signOut as repoSignOut, fetchCadences, createCadence, renameCadence, deleteCadence, saveCadenceSteps, assignLeadCadence, createLeadQuick, createLead, setLeadNextAction, deployStagedLeads, importInstagramLeads, updateLeadEnrichment, updateLeadFields, markCadenceComplete, bulkAssignCadence, deleteLead as deleteLeadRepo, fetchRepLeadCounts, updateRep as updateRepRepo, assignOwnerMany as assignOwnerManyRepo, setAgentOwnerMany as setAgentOwnerManyRepo, fetchTemplateOverrides, saveTemplateOverride, deleteTemplateOverride, inviteRep as inviteRepRepo, resetRepPassword as resetRepPasswordRepo, sendPasswordResetEmail } from '@/lib/repo';
 import type { ImportRow } from '@/lib/repo';
 import { TEXT_TEMPLATES, EMAIL_TEMPLATES_LIB, PRODUCT_TEMPLATES, withOverrides, type TplOverrides, type TplKind } from '@/lib/templates';
 import { mapToImportRows } from '@/lib/csv';
 import { pickStaged, type DeploySourceFilter } from '@/lib/leadSource';
+import { calendlyBookedMap, mergeBooked } from '@/lib/calendlyBooked';
 
 export type View = 'leads' | 'staging' | 'enrich' | 'dialer' | 'keypad' | 'inbox' | 'cadences' | 'reports' | 'mobile' | 'team' | 'agent' | 'templates';
 
@@ -97,6 +98,10 @@ export function useRelay() {
   const [view, setView] = useState<View>('leads');
   const [leads, setLeads] = useState<Lead[]>(SEED_LEADS);
   const [activities, setActivities] = useState<Record<string, Activity[]>>(clone(SEED_ACTIVITIES));
+  // Leads that booked a demo on Calendly (leadId → latest booking time), from the
+  // DB. Merged below with any Calendly rows already loaded in `activities`, so a
+  // booking that arrives on the open lead's timeline shows without a refetch.
+  const [calendlyFromDb, setCalendlyFromDb] = useState<Record<string, string>>({});
   // Daily activity counters shown in the top bar. Demo mode shows plausible
   // numbers; a real session seeds from today's logged activity (see hydrate).
   const [stats, setStats] = useState({ dials: 24, conversations: 7, voicemails: 9, texts: 15, emails: 22, demos: 3 });
@@ -155,6 +160,7 @@ export function useRelay() {
       setReps(repRows);
       if (cadRows.length) setCadences(cadRows);
       fetchTodayStats().then((t) => { if (alive) setStats(t); }); // seed from today's real activity
+      fetchCalendlyBookings().then((m) => { if (alive && m) setCalendlyFromDb(m); });
     })();
     const unsub = subscribeMessages((m) => {
       setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
@@ -1070,6 +1076,17 @@ export function useRelay() {
   // ── Staging pool ─────────────────────────────────────────────────────────────
   const stagedLeads = leads.filter((l) => l.deployed === false);
   const activeLeads = leads.filter((l) => l.deployed !== false && bookMatch(l));
+  const calendlyBooked = useMemo(
+    () => mergeBooked(calendlyFromDb, calendlyBookedMap(Object.values(activities).flat())),
+    [calendlyFromDb, activities],
+  );
+  // Re-read Calendly bookings (the Leads page calls this when it opens, so a demo
+  // booked since the app loaded shows up without a full reload).
+  const refreshCalendlyBooked = useCallback(async () => {
+    if (!enabled) return;
+    const m = await fetchCalendlyBookings();
+    if (m) setCalendlyFromDb(m);
+  }, [enabled]);
   // Deploy the N oldest staged leads into a cadence (they become due now).
   // assignToRepId puts the batch in that rep's name; defaults to the signed-in user.
   // sourceFilter (optional): undefined = any source (default), null = no source, string = that source.
@@ -1262,6 +1279,7 @@ export function useRelay() {
 
   return {
     view, setView, leads, activities, stats, activeLeadId, setActiveLeadId, leadById,
+    calendlyBooked, refreshCalendlyBooked,
     flow, current, currentLead, currentChannel, attemptInfo, enabled, importLeads, importCleanRows, importInstagramRows,
     me, reps, signOut,
     startFlow, exitFlow, endCall, flowCall, flowSend, flowDispo, flowConnected, saveNote, skipNote, flowSkip, workLeadNow, sendLeadEmail,

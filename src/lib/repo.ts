@@ -1,6 +1,7 @@
 'use client';
 import { supabaseBrowser } from './supabase';
 import { toE164 } from './csv';
+import { calendlyBookedMap } from './calendlyBooked';
 import type { Lead, Activity, Stage, Message, Rep, Cadence, CadenceStep } from './types';
 
 // Data access layer. Every function no-ops (returns empty / does nothing) when
@@ -293,6 +294,28 @@ export async function fetchCadenceProgress(leadIds: string[]): Promise<Record<st
     }
   }
   return out;
+}
+
+// Which leads have booked a demo on Calendly: leadId → time of her latest booking.
+// Calendly bookings are the kind='book' rows with no call disposition (see
+// lib/calendlyBooked.ts). RLS scopes this to the leads the signed-in rep can see.
+// Paged — PostgREST caps a response at 1000 rows.
+// Returns null on a read error so a caller keeps what it already had.
+export async function fetchCalendlyBookings(): Promise<Record<string, string> | null> {
+  const sb = supabaseBrowser();
+  if (!sb) return {};
+  const PAGE = 1000;
+  const rows: any[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await sb.from('activities').select('lead_id, kind, disposition, created_at')
+      .eq('kind', 'book').is('disposition', null)
+      .order('created_at', { ascending: true }).range(from, from + PAGE - 1);
+    if (error) { console.error('fetchCalendlyBookings', error); return null; }
+    if (!data || data.length === 0) break;
+    rows.push(...data);
+    if (data.length < PAGE) break;
+  }
+  return calendlyBookedMap(rows);
 }
 
 export async function updateCadencePos(leadId: string, pos: number): Promise<void> {

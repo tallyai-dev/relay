@@ -13,6 +13,7 @@ import { analyzeImport } from '@/lib/csv';
 import { authHeaders, fetchActivityFeed, type FeedActivity } from '@/lib/repo';
 import { BoltMark } from '@/components/Logo';
 import { ALL_SOURCES, NO_SOURCE, sourceLabel, distinctSources, matchesSource, pickerToDeployFilter } from '@/lib/leadSource';
+import { isCalendlyBooked, matchesCalendly, byBookedDesc, type CalendlyFilter } from '@/lib/calendlyBooked';
 
 type R = ReturnType<typeof useRelay>;
 
@@ -498,8 +499,13 @@ function LeadsView({ r, onImport, onNewLead }: { r: R; onImport: () => void; onN
   const [due, setDue] = useState('all');
   const [owner, setOwner] = useState('all');
   const [source, setSource] = useState(ALL_SOURCES);
+  const [cal, setCal] = useState<CalendlyFilter>('all');
   const [needsEnrich, setNeedsEnrich] = useState(false);
   const repName = (id?: string) => r.reps.find((x) => x.id === id)?.name;
+  // Pick up demos booked on Calendly since the app loaded.
+  const refreshCal = r.refreshCalendlyBooked;
+  useEffect(() => { refreshCal(); }, [refreshCal]);
+  const calBookedCount = r.activeLeads.filter((l) => isCalendlyBooked(l, r.calendlyBooked)).length;
 
   const bookingOpts = Array.from(new Set(r.activeLeads.map((l) => l.bookingSystem).filter(Boolean))).sort() as string[];
   const sourceOpts = distinctSources(r.activeLeads);
@@ -523,15 +529,19 @@ function LeadsView({ r, onImport, onNewLead }: { r: R; onImport: () => void; onN
     if (owner === 'none') { if (l.ownerRepId) return false; }
     else if (owner !== 'all' && l.ownerRepId !== owner) return false;
     if (!matchesSource(l.source, source)) return false;
+    if (!matchesCalendly(l, r.calendlyBooked, cal)) return false;
     if (needsEnrich && l.phone && l.email && l.website && l.bookingSystem) return false;
     return true;
   });
   // Pin Instagram warm leads to the top so a fresh batch doesn't get buried
   // under the older book (leads otherwise load oldest-first).
-  const filtered = filteredRaw.slice().sort((a, b) => Number(b.source === 'instagram') - Number(a.source === 'instagram'));
+  // "Booked in Calendly" lists the newest booking first instead.
+  const filtered = cal === 'booked'
+    ? byBookedDesc(filteredRaw, r.calendlyBooked)
+    : filteredRaw.slice().sort((a, b) => Number(b.source === 'instagram') - Number(a.source === 'instagram'));
 
-  const anyFilter = !!q || stage !== 'all' || booking !== 'all' || due !== 'all' || owner !== 'all' || source !== ALL_SOURCES || needsEnrich;
-  const clearFilters = () => { setQ(''); setStage('all'); setBooking('all'); setDue('all'); setOwner('all'); setSource(ALL_SOURCES); setNeedsEnrich(false); };
+  const anyFilter = !!q || stage !== 'all' || booking !== 'all' || due !== 'all' || owner !== 'all' || source !== ALL_SOURCES || cal !== 'all' || needsEnrich;
+  const clearFilters = () => { setQ(''); setStage('all'); setBooking('all'); setDue('all'); setOwner('all'); setSource(ALL_SOURCES); setCal('all'); setNeedsEnrich(false); };
 
   // Bulk selection → assign many leads to a cadence at once.
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -569,6 +579,11 @@ function LeadsView({ r, onImport, onNewLead }: { r: R; onImport: () => void; onN
 
       <div className="lead-filters">
         <input className="lf-search" placeholder="Search salon, city, contact, phone, or @handle…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <select className={`lf-cal ${cal !== 'all' ? 'on' : ''}`} value={cal} onChange={(e) => setCal(e.target.value as CalendlyFilter)} title="Leads who booked a demo with us on Calendly">
+          <option value="all">Calendly: everyone</option>
+          <option value="booked">Booked in Calendly ({calBookedCount})</option>
+          <option value="not">Not booked in Calendly</option>
+        </select>
         <select value={stage} onChange={(e) => setStage(e.target.value)}>
           <option value="all">All stages</option>
           {(Object.keys(stageLabel) as (keyof typeof stageLabel)[]).map((s) => <option key={s} value={s}>{stageLabel[s]}</option>)}
@@ -636,7 +651,7 @@ function LeadsView({ r, onImport, onNewLead }: { r: R; onImport: () => void; onN
               <tr key={l.id} className={selected.has(l.id) ? 'row-sel' : ''} onClick={() => { r.setActiveLeadId(l.id); r.setView('dialer'); }} style={{ cursor: 'pointer' }}>
                 <td className="ck" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={selected.has(l.id)} onChange={() => toggleOne(l.id)} /></td>
                 <td><div className="salon-cell"><div className="avatar" style={{ background: colorFor(i), position: 'relative', overflow: 'visible' }}>{initials(l.salon)}{l.source === 'instagram' && <IgBadge />}</div>
-                  <div><div className="nm">{l.salon}{l.cadenceCompletedAt && <span className="row-done" title={`Completed ${l.cadenceCompletedName || 'cadence'} · ${fmtDate(l.cadenceCompletedAt)}`}>✓ Done</span>}{r.isAdmin && l.ownerRepId && <span className="row-owner" title="Assigned rep">{repName(l.ownerRepId)}</span>}{l.owner === 'agent' && <span className="row-owner eryn-chip" title="On Eryn's list">Eryn</span>}{l.dnc && <span className="row-owner dnc-chip" title="Asked us to stop">DNC</span>}</div><div className="loc">{l.city}{l.bookingSystem && <span className="row-book">{l.bookingSystem}</span>}</div></div></div></td>
+                  <div><div className="nm">{l.salon}{l.cadenceCompletedAt && <span className="row-done" title={`Completed ${l.cadenceCompletedName || 'cadence'} · ${fmtDate(l.cadenceCompletedAt)}`}>✓ Done</span>}{r.isAdmin && l.ownerRepId && <span className="row-owner" title="Assigned rep">{repName(l.ownerRepId)}</span>}{l.owner === 'agent' && <span className="row-owner eryn-chip" title="On Eryn's list">Eryn</span>}{l.dnc && <span className="row-owner dnc-chip" title="Asked us to stop">DNC</span>}{isCalendlyBooked(l, r.calendlyBooked) && <span className="row-owner cal-chip" title={r.calendlyBooked[l.id] ? `Booked a demo in Calendly · ${fmtDate(r.calendlyBooked[l.id])}` : 'Booked a demo in Calendly'}>Booked</span>}</div><div className="loc">{l.city}{l.bookingSystem && <span className="row-book">{l.bookingSystem}</span>}</div></div></div></td>
                 <td>{l.contact?.name === '—' ? <span className="muted">No name yet</span> : <div><div style={{ fontWeight: 600 }}>{l.contact?.name}</div><div className="loc">{l.contact?.role}</div></div>}</td>
                 <td>{dueBadge(l) ? <span className="mode sched">{dueBadge(l)}</span> : <span className="mode">{Icon.call} Call — {l.objection}</span>}</td>
                 <td className="muted">{l.lastTouch}</td>
